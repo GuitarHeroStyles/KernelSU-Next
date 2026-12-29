@@ -246,6 +246,7 @@ private fun KernelFeaturesCard(
     val sulogSupported = sulogStatusParam == "supported"
     val adbRootSupported = adbRootStatus == "supported"
     val shellSuAdbOnlySupported = shellSuAdbOnlyStatusParam == "supported"
+    val selinuxHideSupported = selinuxHideStatus == "supported"
     val avcSpoofSupported = avcSpoofStatus == "supported"
 
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -394,10 +395,7 @@ private fun KernelFeaturesCard(
             var isSelinuxHideEnabled by rememberSaveable {
                 mutableStateOf(Natives.isSelinuxHideEnabled())
             }
-            var selinuxHideUnavailable by rememberSaveable { mutableStateOf(false) }
-            var selinuxHideUpdating by remember { mutableStateOf(false) }
-            val effectiveSelinuxHideStatus = if (selinuxHideUnavailable) "unsupported" else selinuxHideStatus
-            val selinuxHideSummary = when (effectiveSelinuxHideStatus) {
+            val selinuxHideSummary = when (selinuxHideStatus) {
                 "unsupported" -> stringResource(id = R.string.feature_status_unsupported_summary)
                 "managed" -> stringResource(id = R.string.feature_status_managed_summary)
                 "forced" -> stringResource(id = R.string.feature_status_forced_summary)
@@ -407,44 +405,36 @@ private fun KernelFeaturesCard(
                 icon = Icons.Filled.Policy,
                 title = stringResource(id = R.string.settings_selinux_hide),
                 summary = selinuxHideSummary,
-                checked = isSelinuxHideEnabled && effectiveSelinuxHideStatus != "unsupported",
-                enabled = effectiveSelinuxHideStatus == "supported" && !selinuxHideUpdating,
+                checked = isSelinuxHideEnabled,
+                enabled = selinuxHideSupported,
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent)
             ) { checked ->
-                if (selinuxHideUpdating || selinuxHideUnavailable) return@SwitchItem
-                selinuxHideUpdating = true
-                scope.launch {
-                    try {
-                        val status = withContext(Dispatchers.IO) {
-                            val result = Natives.setSelinuxHideEnabled(checked)
-                            if (result == 0 || result == -OsConstants.EAGAIN) {
-                                execKsud("feature save", true)
-                                context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit {
-                                    putInt("selinux_hide_mode", if (checked) 0 else 2)
-                                }
-                            }
-                            result
-                        }
-                        when (status) {
-                            0 -> isSelinuxHideEnabled = checked
-                            -OsConstants.EAGAIN -> {
-                                isSelinuxHideEnabled = checked
+                scope.launch(Dispatchers.IO) {
+                    val prefsLocal = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                    val status = Natives.setSelinuxHideEnabled(checked)
+                    execKsud("feature save", true)
+                    prefsLocal.edit { putInt("selinux_hide_mode", if (checked) 0 else 2) }
+                    isSelinuxHideEnabled = checked
+                    when (status) {
+                        0 -> {}
+                        -OsConstants.EAGAIN -> {
+                            withContext(Dispatchers.Main) {
                                 Toast.makeText(
                                     context, R.string.settings_selinux_hide_reboot_required,
                                     Toast.LENGTH_LONG
                                 ).show()
                             }
-                            -OsConstants.ENOSYS -> selinuxHideUnavailable = true
-                            else -> {
+                        }
+
+                        else -> {
+                            withContext(Dispatchers.Main) {
                                 Toast.makeText(
                                     context, context.getString(R.string.settings_selinux_hide_failed, status),
                                     Toast.LENGTH_LONG
                                 ).show()
                             }
                         }
-                    } finally {
-                        selinuxHideUpdating = false
                     }
                 }
             }
