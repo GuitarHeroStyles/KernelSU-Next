@@ -54,7 +54,8 @@ fun getVersionCode(): Int {
 }
 
 fun getVersionName(): String {
-    return getGitDescribe()
+    val version = getGitDescribe()
+    return if (version.endsWith("-dev-samsung-signed")) version.removeSuffix("-signed") else version
 }
 
 subprojects {

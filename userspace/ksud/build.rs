@@ -29,7 +29,13 @@ fn get_git_version() -> Result<(u32, String), std::io::Error> {
             .stdout,
     )
     .map_err(|_| std::io::Error::other("Failed to read git describe stdout"))?;
-    let version_name = version_name.trim_start_matches('v').to_string();
+    let version_name = version_name.trim().trim_start_matches('v');
+    let version_name = if version_name.ends_with("-dev-samsung-signed") {
+        version_name.trim_end_matches("-signed")
+    } else {
+        version_name
+    };
+    let version_name = version_name.to_string();
     Ok((version_code, version_name))
 }
 

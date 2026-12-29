@@ -134,10 +134,21 @@ jobs:
       - name: Display structure of downloaded files
         run: find artifacts ksud -type f -printf '%p (%s bytes)\n' | sort
 
+      - name: Determine release title
+        id: release-title
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          case "$TAG" in
+            *-dev-samsung-signed) TAG=${TAG%-signed} ;;
+          esac
+          printf 'name=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: ${{ steps.release-title.outputs.name }}
           generate_release_notes: true
           prerelease: ${{ contains(inputs.release_tag || github.ref_name, '-dev-samsung') }}
           files: |

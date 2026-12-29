@@ -25,9 +25,9 @@ find . -type f -exec sed -i \
     -e "s/com\/rifsxd\/ksunext/$word1\/$word2\/$word3/g" \
     -e "s/com_rifsxd_ksunext/${word1}_${word2}_${word3}/g" {} +
 
-# Append '-spoofed' to managerVersionName in build.gradle.kts
+# Keep the Samsung release version in the app, while labelling the output APK.
 if [ -f "./build.gradle.kts" ]; then
-    sed -i 's/\(val managerVersionName by extra(getVersionName())\)/\1\nval managerVersionNameSpoofed = "${managerVersionName}-spoofed"/' ./build.gradle.kts
+    sed -i 's/\(val managerVersionName by extra(getVersionName())\)/\1\nval managerVersionNameSpoofed = if (managerVersionName.endsWith("-dev-samsung")) managerVersionName else "${managerVersionName}-spoofed"/' ./build.gradle.kts
     sed -i 's/\(versionName = managerVersionName\)/versionName = managerVersionNameSpoofed/' ./build.gradle.kts
 fi
 
