@@ -11,6 +11,7 @@ int init_jailbreak(void);
 void exit_jailbreak(void);
 
 int ksu_rkp_branch_patch(void *dst, void *src);
+int ksu_rkp_branch_patch_with_callthrough(void *dst, void *src, void **callthrough);
 void *ksu_rkp_get_stub(void *fn);
 #ifdef __aarch64__
 void ksu_rkp_branch_exit(void);

@@ -97,6 +97,7 @@ static int (*security_validate_transition_fn)(struct selinux_state *state, u32 o
 static write_op_fn *context_write, *access_write;
 static write_op_fn orig_context_write, orig_access_write;
 static write_op_fn callthru_context_write, callthru_access_write;
+static bool context_hooked, access_hooked, stats_hooked, status_hooked;
 
 // https://cs.android.com/android/_/android/kernel/common/+/e67b79850fcc4eb5816d69d34fd82aeda350aca7
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
@@ -376,12 +377,13 @@ abort_change:
     return error;
 
 call_orig:
-    return callthru_setprocattr(name, value, size);
+    return READ_ONCE(callthru_setprocattr)(name, value, size);
 }
 
 static int (*inode_doinit_with_dentry_fn)(struct inode *inode, struct dentry *dentry);
 static struct ksu_lsm_hook selinux_inode_setxattr_hook;
 typedef typeof(((union security_list_options *)0)->inode_setxattr) inode_setxattr_fn;
+static inode_setxattr_fn callthru_inode_setxattr;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
 static int __nocfi my_inode_setxattr(struct mnt_idmap *idmap, struct dentry *dentry, const char *name,
@@ -473,11 +475,11 @@ static int __nocfi my_inode_setxattr(struct dentry *dentry, const char *name, co
 
 call_orig:
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
-    return ((inode_setxattr_fn)selinux_inode_setxattr_hook.original)(idmap, dentry, name, value, size, flags);
+    return READ_ONCE(callthru_inode_setxattr)(idmap, dentry, name, value, size, flags);
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
-    return ((inode_setxattr_fn)selinux_inode_setxattr_hook.original)(mnt_userns, dentry, name, value, size, flags);
+    return READ_ONCE(callthru_inode_setxattr)(mnt_userns, dentry, name, value, size, flags);
 #else
-    return ((inode_setxattr_fn)selinux_inode_setxattr_hook.original)(dentry, name, value, size, flags);
+    return READ_ONCE(callthru_inode_setxattr)(dentry, name, value, size, flags);
 #endif
 }
 
@@ -638,11 +640,12 @@ static int security_sidtab_hash_stats_filtered(struct selinux_policy *backup, ch
 }
 
 typedef typeof(((struct file_operations *)0)->read) sel_read_sidtab_hash_stats_fn;
-static sel_read_sidtab_hash_stats_fn orig_sel_read_sidtab_hash_stats, *sel_read_sidtab_hash_stats_slot;
+static sel_read_sidtab_hash_stats_fn orig_sel_read_sidtab_hash_stats, callthru_sel_read_sidtab_hash_stats;
+static sel_read_sidtab_hash_stats_fn *sel_read_sidtab_hash_stats_slot;
 
 static ssize_t my_sel_read_sidtab_hash_stats(struct file *filp, char __user *buf, size_t count, loff_t *ppos)
 {
-    sel_read_sidtab_hash_stats_fn orig_read = READ_ONCE(orig_sel_read_sidtab_hash_stats);
+    sel_read_sidtab_hash_stats_fn orig_read = READ_ONCE(callthru_sel_read_sidtab_hash_stats);
     struct selinux_policy *backup;
     char *page;
     ssize_t length;
@@ -744,22 +747,28 @@ static int __nocfi my_sel_open_handle_status(struct inode *inode, struct file *f
     return 0;
 }
 
+static int hook_selinux_slot(void *slot, void *replacement, void **callthrough)
+{
+    if (static_branch_unlikely(&ksu_rkp_key))
+        return ksu_rkp_branch_patch_with_callthrough(slot, replacement, callthrough);
+
+    WRITE_ONCE(*callthrough, READ_ONCE(*(void **)slot));
+    smp_wmb();
+    return ksu_patch_text(slot, replacement, sizeof(void *), KSU_PATCH_TEXT_FLUSH_DCACHE);
+}
+
 static int hook_selinux_write(write_op_fn *slot, write_op_fn *orig, write_op_fn fn)
 {
-    if (*slot == fn)
-        return 0;
+    bool *installed = slot == context_write ? &context_hooked : &access_hooked;
+    write_op_fn *callthrough = slot == context_write ? &callthru_context_write : &callthru_access_write;
+    int ret;
 
-    bool saved_orig = !READ_ONCE(*orig);
-    if (saved_orig)
-        WRITE_ONCE(*orig, *slot);
-    write_op_fn *callthru = slot == context_write ? &callthru_context_write : &callthru_access_write;
-    *callthru = static_branch_unlikely(&ksu_rkp_key) ?
-        (write_op_fn)ksu_rkp_get_stub(*orig) : *orig;
-    if (!*callthru)
-        return -ENOMEM;
-    int ret = ksu_patch_text(slot, &fn, sizeof(fn), KSU_PATCH_TEXT_FLUSH_DCACHE);
-    if (ret && saved_orig)
-        WRITE_ONCE(*orig, NULL);
+    if (*installed)
+        return 0;
+    WRITE_ONCE(*orig, *slot);
+    ret = hook_selinux_slot(slot, &fn, (void **)callthrough);
+    if (!ret)
+        *installed = true;
     return ret;
 }
 
@@ -832,7 +841,7 @@ static int ksu_selinux_hide_enable()
         else
             pr_warn("selinux_hide: sel_sidtab_hash_stats_ops not found\n");
     }
-    if (sel_read_sidtab_hash_stats_slot && *sel_read_sidtab_hash_stats_slot != my_sel_read_sidtab_hash_stats) {
+    if (sel_read_sidtab_hash_stats_slot && !stats_hooked) {
         sel_read_sidtab_hash_stats_fn my_read = my_sel_read_sidtab_hash_stats;
         bool saved_orig = false;
 
@@ -840,28 +849,24 @@ static int ksu_selinux_hide_enable()
             WRITE_ONCE(orig_sel_read_sidtab_hash_stats, *sel_read_sidtab_hash_stats_slot);
             saved_orig = true;
         }
-        ret = ksu_patch_text(sel_read_sidtab_hash_stats_slot, &my_read, sizeof(my_read), KSU_PATCH_TEXT_FLUSH_DCACHE);
+        ret = hook_selinux_slot(sel_read_sidtab_hash_stats_slot, &my_read,
+                                (void **)&callthru_sel_read_sidtab_hash_stats);
         if (ret) {
             pr_err("selinux_hide: init: patch_text sel_read_sidtab_hash_stats err: %d\n", ret);
             if (saved_orig)
                 WRITE_ONCE(orig_sel_read_sidtab_hash_stats, NULL);
             goto unhook;
         }
+        stats_hooked = true;
     }
 
+    selinux_setprocattr_hook.callthrough = (void **)&callthru_setprocattr;
     ret = ksu_lsm_hook(&selinux_setprocattr_hook);
     if (ret) {
         pr_err("selinux_hide: init: selinux_setprocattr_hook err: %d\n", ret);
         goto unhook;
     }
-    callthru_setprocattr = static_branch_unlikely(&ksu_rkp_key) ?
-        (setprocattr_fn)ksu_rkp_get_stub(selinux_setprocattr_hook.original) :
-        (setprocattr_fn)selinux_setprocattr_hook.original;
-    if (!callthru_setprocattr) {
-        pr_err("selinux_hide: setprocattr callthrough allocation failed\n");
-        goto unhook;
-    }
-
+    selinux_inode_setxattr_hook.callthrough = (void **)&callthru_inode_setxattr;
     ret = ksu_lsm_hook(&selinux_inode_setxattr_hook);
     if (ret) {
         pr_err("selinux_hide: init: selinux_inode_setxattr_hook err: %d\n", ret);
@@ -872,7 +877,7 @@ static int ksu_selinux_hide_enable()
 
 unhook:
     ksu_selinux_hide_unhook();
-    return -ENOSYS;
+    return ret;
 }
 
 static void ksu_selinux_hide_unhook()
@@ -880,34 +885,41 @@ static void ksu_selinux_hide_unhook()
     int ret;
     ksu_lsm_unhook(&selinux_inode_setxattr_hook);
     // Keep originals for callbacks already dispatched or left installed after a failed restore
-    if (context_write && *context_write == my_write_context) {
+    if (context_write && context_hooked) {
         ret =
             ksu_patch_text(context_write, &orig_context_write, sizeof(orig_context_write), KSU_PATCH_TEXT_FLUSH_DCACHE);
         if (ret) {
             pr_err("selinux_hide: exit: patch_text context_write err: %d\n", ret);
+        } else {
+            context_hooked = false;
         }
     }
-    if (access_write && *access_write == my_write_access) {
+    if (access_write && access_hooked) {
         ret = ksu_patch_text(access_write, &orig_access_write, sizeof(orig_access_write), KSU_PATCH_TEXT_FLUSH_DCACHE);
         if (ret) {
             pr_err("selinux_hide: exit: patch_text access_write err: %d\n", ret);
+        } else {
+            access_hooked = false;
         }
     }
-    if (sel_read_sidtab_hash_stats_slot && READ_ONCE(orig_sel_read_sidtab_hash_stats) &&
-        *sel_read_sidtab_hash_stats_slot == my_sel_read_sidtab_hash_stats) {
+    if (sel_read_sidtab_hash_stats_slot && stats_hooked) {
         sel_read_sidtab_hash_stats_fn orig_read = READ_ONCE(orig_sel_read_sidtab_hash_stats);
 
         ret =
             ksu_patch_text(sel_read_sidtab_hash_stats_slot, &orig_read, sizeof(orig_read), KSU_PATCH_TEXT_FLUSH_DCACHE);
         if (ret) {
             pr_err("selinux_hide: exit: patch_text sel_read_sidtab_hash_stats err: %d\n", ret);
+        } else {
+            stats_hooked = false;
         }
     }
-    if (sel_open_handle_status_slot && *sel_open_handle_status_slot == my_sel_open_handle_status) {
+    if (sel_open_handle_status_slot && status_hooked) {
         ret = ksu_patch_text(sel_open_handle_status_slot, &orig_sel_open_handle_status,
                              sizeof(orig_sel_open_handle_status), KSU_PATCH_TEXT_FLUSH_DCACHE);
         if (ret) {
             pr_err("selinux_hide: exit: patch_text sel_open_handle_status err: %d\n", ret);
+        } else {
+            status_hooked = false;
         }
     }
     ksu_lsm_unhook(&selinux_setprocattr_hook);
@@ -937,6 +949,8 @@ static int selinux_hide_feature_set(u64 value)
             ret = ksu_selinux_hide_enable();
             if (!ret) {
                 ksu_selinux_hide_running = true;
+            } else if (ret != -EAGAIN) {
+                ksu_selinux_hide_enabled = false;
             }
         }
     } else {
@@ -977,7 +991,7 @@ void ksu_selinux_hide_handle_post_fs_data()
 
 static void hook_selinux_status_open()
 {
-    if (sel_open_handle_status_slot && *sel_open_handle_status_slot == my_sel_open_handle_status)
+    if (status_hooked)
         return;
     if (!sel_open_handle_status_slot) {
         struct file_operations *ops = find_kernel_symbol_exact("sel_handle_status_ops");
@@ -991,18 +1005,15 @@ static void hook_selinux_status_open()
     bool saved_orig = !READ_ONCE(orig_sel_open_handle_status);
     if (saved_orig)
         WRITE_ONCE(orig_sel_open_handle_status, *sel_open_handle_status_slot);
-    callthru_sel_open_handle_status = static_branch_unlikely(&ksu_rkp_key) ?
-        (sel_open_handle_status_fn)ksu_rkp_get_stub(orig_sel_open_handle_status) : orig_sel_open_handle_status;
-    if (!callthru_sel_open_handle_status) {
-        pr_err("selinux_hide: failed to allocate status open callthrough\n");
-        return;
-    }
-    int ret = ksu_patch_text(sel_open_handle_status_slot, &new_fn, sizeof(new_fn), KSU_PATCH_TEXT_FLUSH_DCACHE);
+    int ret = hook_selinux_slot(sel_open_handle_status_slot, &new_fn,
+                                (void **)&callthru_sel_open_handle_status);
     if (ret) {
         pr_err("selinux_hide: init: patch_text sel_open_handle_status err: %d\n", ret);
         sel_open_handle_status_slot = NULL;
         if (saved_orig)
             WRITE_ONCE(orig_sel_open_handle_status, NULL);
+    } else {
+        status_hooked = true;
     }
 }
 
@@ -1022,10 +1033,8 @@ void __init ksu_selinux_hide_init()
 void __exit ksu_selinux_hide_exit()
 {
     mutex_lock(&selinux_hide_mutex);
-    if (ksu_selinux_hide_running) {
-        ksu_selinux_hide_disable();
-        ksu_selinux_hide_running = false;
-    }
+    ksu_selinux_hide_disable();
+    ksu_selinux_hide_running = false;
     mutex_unlock(&selinux_hide_mutex);
     ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);
     mutex_lock(&selinux_state.status_lock);

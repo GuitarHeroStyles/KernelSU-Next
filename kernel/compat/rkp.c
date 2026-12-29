@@ -99,14 +99,13 @@ static struct ksu_branch_site *ksu_find_site(void *fn)
     return NULL;
 }
 
-int ksu_rkp_branch_patch(void *dst, void *src)
+int ksu_rkp_branch_patch_with_callthrough(void *dst, void *src, void **callthrough)
 {
     void *current_fn, *new_fn;
     struct ksu_branch_site *site;
     u32 insn_at_patch, branch_b;
     int ret, stub_idx;
     void *stub;
-    u32 stub_insns[2];
 
     current_fn = *(void **)dst;
     new_fn = *(void **)src;
@@ -115,6 +114,10 @@ int ksu_rkp_branch_patch(void *dst, void *src)
 
     site = ksu_find_site(current_fn);
     if (site) {
+        if (callthrough) {
+            mutex_unlock(&ksu_site_lock);
+            return -EBUSY;
+        }
         /* Restore branch site: displaced instruction first, then fn+0 if replaced. */
         void *restore_addr = (u8 *)current_fn + site->preamble_skip * 4;        
         insn_at_patch = site->insn_at_patch;
@@ -143,7 +146,7 @@ int ksu_rkp_branch_patch(void *dst, void *src)
 
     if (current_fn == new_fn) {
         mutex_unlock(&ksu_site_lock);
-        return 0;
+        return callthrough ? -EALREADY : 0;
     }
 
     if (ksu_site_count >= KSU_MAX_BRANCH_SITES) {
@@ -223,10 +226,24 @@ int ksu_rkp_branch_patch(void *dst, void *src)
      * KCFI hash is copied from current_fn-4 so indirect callers pass the check.
      * Stub is not yet reachable, so these writes don't need to be atomic with
      * the live-function patch below. */
-    aarch64_insn_write((u8 *)stub + 0, *(u32 *)((u8 *)current_fn - 4));
-    aarch64_insn_write((u8 *)stub + 4, stub_landing_pad);
-    aarch64_insn_write((u8 *)stub + 8, insn_at_patch);
-    aarch64_insn_write((u8 *)stub + 12, b_resume);
+    ret = aarch64_insn_write((u8 *)stub + 0, *(u32 *)((u8 *)current_fn - 4));
+    if (!ret)
+        ret = aarch64_insn_write((u8 *)stub + 4, stub_landing_pad);
+    if (!ret)
+        ret = aarch64_insn_write((u8 *)stub + 8, insn_at_patch);
+    if (!ret)
+        ret = aarch64_insn_write((u8 *)stub + 12, b_resume);
+    if (ret) {
+        ksu_stub_next--;
+        mutex_unlock(&ksu_site_lock);
+        return ret;
+    }
+
+    /* Publish the callthrough before the replacement can execute on another CPU. */
+    if (callthrough) {
+        WRITE_ONCE(*callthrough, (u8 *)stub + 4);
+        smp_wmb();
+    }
 
     /* Commit fn+0 (BTI C, replacing PAC sign) and fn+preamble_skip (B new_fn)
      * in a single stop_machine so no CPU ever sees a partial state. */
@@ -255,6 +272,11 @@ int ksu_rkp_branch_patch(void *dst, void *src)
 
     mutex_unlock(&ksu_site_lock);
     return 0;
+}
+
+int ksu_rkp_branch_patch(void *dst, void *src)
+{
+    return ksu_rkp_branch_patch_with_callthrough(dst, src, NULL);
 }
 
 void ksu_rkp_branch_exit(void)
@@ -294,6 +316,10 @@ void rkp_jb_exit(void)
 }
 
 int ksu_rkp_branch_patch(void *dst, void *src)
+{
+    return -ENOSYS;
+}
+int ksu_rkp_branch_patch_with_callthrough(void *dst, void *src, void **callthrough)
 {
     return -ENOSYS;
 }
