@@ -2,7 +2,17 @@ name: Build Manager
 
 on:
   workflow_call:
+    inputs:
+      upload_to_telegram:
+        description: Allow the configured Telegram bot to post APKs
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      upload_to_telegram:
+        description: Allow the configured Telegram bot to post APKs
+        type: boolean
+        default: true
 
 jobs:
   build-lkm:
@@ -73,6 +83,7 @@ jobs:
 
       - name: Setup need_upload
         id: need_upload
+        if: inputs.upload_to_telegram
         run: |
           if [ ! -z "${{ secrets.BOT_TOKEN }}" ]; then
             echo "UPLOAD=true" >> $GITHUB_OUTPUT
