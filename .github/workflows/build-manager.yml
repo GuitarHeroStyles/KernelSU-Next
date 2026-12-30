@@ -2,14 +2,69 @@ name: Build Manager
 
 on:
   workflow_call:
+    inputs:
+      require_release_signing:
+        description: Require the release keystore and verify the Manager APKs
+        type: boolean
+        default: false
+      upload_to_telegram:
+        description: Allow the configured Telegram bot to post APKs
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      upload_to_telegram:
+        description: Allow the configured Telegram bot to post APKs
+        type: boolean
+        default: true
 
 jobs:
+  manager-signing:
+    runs-on: ubuntu-latest
+    outputs:
+      certificate_size: ${{ steps.certificate.outputs.size }}
+      certificate_sha256: ${{ steps.certificate.outputs.sha256 }}
+    steps:
+      - name: Read Manager signing certificate
+        id: certificate
+        shell: bash
+        env:
+          REQUIRE_RELEASE_SIGNING: ${{ inputs.require_release_signing || false }}
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ "$REQUIRE_RELEASE_SIGNING" != true && -z "$KEYSTORE" ]]; then
+            exit 0
+          fi
+          for name in KEYSTORE KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing Actions secret $name"
+              exit 1
+            fi
+          done
+
+          umask 077
+          signing_dir=$(mktemp -d)
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$signing_dir/key.jks"
+          keytool -exportcert -keystore "$signing_dir/key.jks" \
+            -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" \
+            -file "$signing_dir/certificate.der"
+          size=$(wc -c < "$signing_dir/certificate.der")
+          digest=$(sha256sum "$signing_dir/certificate.der")
+          printf 'size=%s\nsha256=%s\n' "$size" "${digest%% *}" >> "$GITHUB_OUTPUT"
+
   build-lkm:
+    needs: manager-signing
     uses: ./.github/workflows/build-lkm.yml
-    secrets: inherit
+    with:
+      expected_manager_size: ${{ needs.manager-signing.outputs.certificate_size }}
+      expected_manager_hash: ${{ needs.manager-signing.outputs.certificate_sha256 }}
 
   build-ksuinit:
+    needs: manager-signing
     uses: ./.github/workflows/ksuinit.yml
 
   build-ksud:
@@ -49,7 +104,7 @@ jobs:
       os: ${{ matrix.os }}
 
   build-manager:
-    needs: build-ksud
+    needs: [build-ksud, manager-signing]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -73,6 +128,7 @@ jobs:
 
       - name: Setup need_upload
         id: need_upload
+        if: inputs.upload_to_telegram
         run: |
           if [ ! -z "${{ secrets.BOT_TOKEN }}" ]; then
             echo "UPLOAD=true" >> $GITHUB_OUTPUT
@@ -81,16 +137,26 @@ jobs:
           fi
 
       - name: Write key
+        if: needs.manager-signing.outputs.certificate_sha256 != ''
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ ! -z "${{ secrets.KEYSTORE }}" ]; then
-            {
-              echo KEYSTORE_PASSWORD='${{ secrets.KEYSTORE_PASSWORD }}'
-              echo KEY_ALIAS='${{ secrets.KEY_ALIAS }}'
-              echo KEY_PASSWORD='${{ secrets.KEY_PASSWORD }}'
-              echo KEYSTORE_FILE='key.jks'
-            } >> gradle.properties
-            echo "${{ secrets.KEYSTORE }}" | base64 -d > key.jks
-          fi
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 --decode > key.jks
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          with Path("gradle.properties").open("a") as properties:
+              properties.write("\nKEYSTORE_FILE=key.jks\n")
+              for name in ("KEYSTORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD"):
+                  value = os.environ[name].encode("utf-16-be").hex()
+                  escaped = "".join("\\u" + value[i:i + 4] for i in range(0, len(value), 4))
+                  properties.write(f"{name}={escaped}\n")
+          PY
 
       - name: Setup Java
         uses: actions/setup-java@v5
@@ -130,6 +196,31 @@ jobs:
 
       - name: Build with Gradle
         run: ./gradlew clean assembleRelease
+
+      - name: Verify the signed Manager APK matches the kernel certificate
+        if: needs.manager-signing.outputs.certificate_sha256 != ''
+        shell: bash
+        env:
+          EXPECTED_MANAGER_SHA256: ${{ needs.manager-signing.outputs.certificate_sha256 }}
+        run: |
+          build_tools=$(sed -n 's/^val androidBuildToolsVersion = "\([^"]*\)".*/\1/p' build.gradle.kts)
+          apksigner="${ANDROID_HOME:?}/build-tools/$build_tools/apksigner"
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          if (( ${#apks[@]} == 0 )); then
+            echo "::error::Missing release APK"
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            report=$("$apksigner" verify --verbose --print-certs "$apk")
+            if ! grep -Fxq "Signer #1 certificate SHA-256 digest: $EXPECTED_MANAGER_SHA256" <<< "$report" ||
+               ! grep -Eq '^Verified using v2 scheme .*: true$' <<< "$report" ||
+               grep -Eq '^Verified using v3(\.1)? scheme .*: true$' <<< "$report" ||
+               ! grep -Fxq 'Number of signers: 1' <<< "$report"; then
+              echo "::error::Incompatible signing certificate or scheme for $apk"
+              exit 1
+            fi
+          done
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
