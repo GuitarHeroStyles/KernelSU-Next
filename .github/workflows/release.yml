@@ -141,6 +141,7 @@ jobs:
         run: |
           case "$TAG" in
             *-dev-samsung-signed) TAG=${TAG%-signed} ;;
+            *-dev-samsung-build[0-9]*) TAG=${TAG%-build*} ;;
           esac
           printf 'name=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
 

@@ -175,7 +175,7 @@ endif
 
 ifdef KSU_GIT_VERSION_VALID
 # Samsung release tags can carry a signing or revision suffix.
-KSU_VERSION_TAG := $(shell printf '%s' '$(KSU_GIT_TAG)' | sed -E 's/^(.+-dev-samsung)(-signed|\.[0-9]+)?$$/\1/')
+KSU_VERSION_TAG := $(shell printf '%s' '$(KSU_GIT_TAG)' | sed -E 's/^(.+-dev-samsung)(-signed|-build[0-9]+|\.[0-9]+)?$$/\1/')
 $(info -- KernelSU-Next tag: $(KSU_VERSION_TAG))
 ccflags-y += -DKSU_VERSION_TAG=\"$(KSU_VERSION_TAG)\"
 else
