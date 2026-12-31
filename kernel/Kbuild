@@ -174,8 +174,8 @@ ccflags-y += -DKSU_VERSION=$(KSU_VERSION_FALLBACK)
 endif
 
 ifdef KSU_GIT_VERSION_VALID
-# Samsung release tags can carry a signing or revision suffix.
-KSU_VERSION_TAG := $(shell printf '%s' '$(KSU_GIT_TAG)' | sed -E 's/^(.+-dev-samsung)(-signed|-build[0-9]+|\.[0-9]+)?$$/\1/')
+# Keep the Samsung kernel and Manager version names aligned.
+KSU_VERSION_TAG := v3.5.0-dev-samsung
 $(info -- KernelSU-Next tag: $(KSU_VERSION_TAG))
 ccflags-y += -DKSU_VERSION_TAG=\"$(KSU_VERSION_TAG)\"
 else
