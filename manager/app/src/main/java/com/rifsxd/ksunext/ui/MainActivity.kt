@@ -18,14 +18,12 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -34,9 +32,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.activity.viewModels
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -45,12 +43,14 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.ViewModelProvider
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 import com.rifsxd.ksunext.ui.navigation.*
 import com.rifsxd.ksunext.Natives
 import com.rifsxd.ksunext.R
 import com.rifsxd.ksunext.ksuApp
+import com.rifsxd.ksunext.ui.component.DuplicateManager
 import com.rifsxd.ksunext.ui.screen.BottomBarDestination
 import com.rifsxd.ksunext.ui.screen.FlashIt
 import com.rifsxd.ksunext.ui.theme.KernelSUTheme
@@ -70,7 +70,8 @@ data class ScrollState(
 )
 
 val LocalScrollState = compositionLocalOf<ScrollState?> { null }
-val LocalNavBarEnabled = compositionLocalOf<State<Boolean>?> { null }
+val LocalNavBarEnabled = compositionLocalOf<MutableState<Boolean>?> { null }
+val LocalAmoledModeEnabled = compositionLocalOf<MutableState<Boolean>?> { null }
 
 @Composable
 fun rememberScrollConnection(
@@ -158,8 +159,12 @@ class MainActivity : FragmentActivity() {
     var navBarEnabled = mutableStateOf(true)
     private val handler = Handler(Looper.getMainLooper())
 
-    val moduleViewModel: ModuleViewModel by viewModels()
-    val superUserViewModel: SuperUserViewModel by viewModels()
+    val moduleViewModel: ModuleViewModel by lazy {
+        ViewModelProvider(ksuApp)[ModuleViewModel::class.java]
+    }
+    val superUserViewModel: SuperUserViewModel by lazy {
+        ViewModelProvider(ksuApp)[SuperUserViewModel::class.java]
+    }
 
     override fun attachBaseContext(newBase: Context?) {
         super.attachBaseContext(newBase?.let { LocaleHelper.applyLanguage(it) })
@@ -184,11 +189,7 @@ class MainActivity : FragmentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
 
-        try {
-            val prefsInit = getSharedPreferences("settings", MODE_PRIVATE)
-            amoledModeState.value = prefsInit.getBoolean("enable_amoled", false)
-            navBarEnabled.value = prefsInit.getBoolean("enable_navbar", true)
-        } catch (_: Exception) {}
+        syncUiPreferences()
 
         val isManager = Natives.isManager
         if (isManager) install()
@@ -219,12 +220,34 @@ class MainActivity : FragmentActivity() {
         setContent {
             Box(modifier = Modifier.fillMaxSize()) {
                 KernelSUTheme(amoledMode = amoledModeState.value) {
-                    val navigator = rememberAppNavigator(initialDestination ?: HomeScreenDestination)
+                    val activityNavigator = remember(this@MainActivity) {
+                        object : DestinationActivityHost {
+                            override fun open(destination: AppDestination) {
+                                startActivity(
+                                    Intent(this@MainActivity, DestinationActivity::class.java)
+                                        .putExtra(EXTRA_APP_DESTINATION, destination)
+                                )
+                            }
+
+                            override fun finish(result: Boolean?) {
+                                if (result != null) {
+                                    setResult(RESULT_OK, Intent().putExtra(EXTRA_EDITOR_RESULT, result))
+                                }
+                                this@MainActivity.finish()
+                            }
+                        }
+                    }
+                    val navigator = rememberAppNavigator(
+                        initialDestination = initialDestination ?: HomeScreenDestination,
+                        activityHost = activityNavigator,
+                    )
                     val bottomBarRoutes = remember {
                         BottomBarDestination.entries.map { it.direction }.toSet()
                     }
 
                     val fullFeatured = Natives.isFullFeatured()
+
+                    if (!appLockState.value) DuplicateManager()
 
                     val currentRoute = navigator.currentDestination
 
@@ -254,10 +277,7 @@ class MainActivity : FragmentActivity() {
 
                         if (!zipUri.isNullOrEmpty()) {
                             val uris = zipUri!!
-                            val component = intent?.component?.className
                             val flashIt = when {
-                                // explicit legacy entry point
-                                component?.endsWith("FlashAnyKernel") == true -> FlashIt.FlashAnyKernel(uris.first())
                                 // auto-detect: single AnyKernel3 zip flashes as kernel, anything else as module(s)
                                 uris.size == 1 && ZipUtils.isAnyKernel3Zip(applicationContext, uris.first()) ->
                                     FlashIt.FlashAnyKernel(uris.first())
@@ -282,6 +302,11 @@ class MainActivity : FragmentActivity() {
                         else -> !isScrollingDown.value && navBarEnabled.value
                     }
 
+                    val allModules = moduleViewModel.allModules
+                    val moduleUpdateCount by produceState(0, allModules, navBarEnabled.value) {
+                        value = if (navBarEnabled.value) moduleViewModel.countUpdates(allModules) else 0
+                    }
+
                     Scaffold(
                         contentWindowInsets = WindowInsets(0, 0, 0, 0)
                     ) { innerPadding ->
@@ -292,7 +317,8 @@ class MainActivity : FragmentActivity() {
                                     scrollOffset = scrollOffset,
                                     previousScrollOffset = previousScrollOffset,
                                 ),
-                                LocalNavBarEnabled provides navBarEnabled
+                                LocalNavBarEnabled provides navBarEnabled,
+                                LocalAmoledModeEnabled provides amoledModeState
                             ) {
                                 val visibleDestinations = remember(fullFeatured) {
                                     BottomBarDestination.entries.filter { fullFeatured || !it.rootRequired }
@@ -319,7 +345,7 @@ class MainActivity : FragmentActivity() {
                                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
                             ) {
-                                BottomBar(navigator, lastValidNavbarSelection, pagerPreview)
+                                BottomBar(navigator, lastValidNavbarSelection, pagerPreview, moduleUpdateCount)
                             }
                         }
                     }
@@ -399,25 +425,20 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    fun setAmoledMode(enabled: Boolean) {
-        try {
-            val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-            prefs.edit().putBoolean("enable_amoled", enabled).apply()
-        } catch (_: Exception) {}
-        amoledModeState.value = enabled
-    }
-
-    fun setNavBarEnabled(enabled: Boolean) {
-        try {
-            val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-            prefs.edit().putBoolean("enable_navbar", enabled).apply()
-        } catch (_: Exception) {}
-        navBarEnabled.value = enabled
-    }
-
     override fun onStart() {
         super.onStart()
         com.rifsxd.ksunext.ui.util.AppLockManager.onActivityStart()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncUiPreferences()
+    }
+
+    private fun syncUiPreferences() {
+        val preferences = getSharedPreferences("settings", MODE_PRIVATE)
+        amoledModeState.value = preferences.getBoolean("enable_amoled", false)
+        navBarEnabled.value = preferences.getBoolean("enable_navbar", true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -483,6 +504,7 @@ private fun BottomBar(
     navigator: DestinationsNavigator,
     lastValidSelection: MutableState<Int>,
     pagerPreview: AppDestination?,
+    moduleUpdateCount: Int,
 ) {
     val fullFeatured = Natives.isFullFeatured()
 
@@ -589,9 +611,19 @@ private fun BottomBar(
                             animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
                             label = "navigationItemColor"
                         )
-                        Surface(
+                        val pressedShape = MaterialTheme.shapes.small.let {
+                            when (index) {
+                                0 -> it.copy(topStart = CircleShape.topStart, bottomStart = CircleShape.bottomStart)
+                                visibleDestinations.lastIndex -> it.copy(topEnd = CircleShape.topEnd, bottomEnd = CircleShape.bottomEnd)
+                                else -> it
+                            }
+                        }
+                        ToggleButton(
+                            checked = isSelected,
+                            onCheckedChange = { navigateToIndex(index) },
                             modifier = Modifier
                                 .weight(weight)
+                                .heightIn(min = 56.dp)
                                 .onGloballyPositioned { coordinates ->
                                     val position = coordinates.positionInParent()
                                     itemBounds[index] = Rect(
@@ -601,47 +633,48 @@ private fun BottomBar(
                                         bottom = position.y + coordinates.size.height
                                     )
                                 }
-                                .clip(CircleShape)
-                                .selectable(
-                                    selected = isSelected,
-                                    role = Role.Tab,
-                                    onClick = { navigateToIndex(index) }
-                                )
-                                .semantics { contentDescription = label },
-                            shape = CircleShape,
-                            color = containerColor,
-                            contentColor = if (isSelected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                                .semantics {
+                                    role = Role.Tab
+                                    contentDescription = label
+                                },
+                            shapes = ToggleButtonDefaults.shapes(pressedShape = pressedShape, checkedShape = CircleShape),
+                            colors = ToggleButtonDefaults.toggleButtonColors(
+                                containerColor = containerColor,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                checkedContainerColor = containerColor,
+                                checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            contentPadding = PaddingValues(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .heightIn(min = 56.dp)
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
+                            BadgedBox(
+                                badge = {
+                                    if (destination == BottomBarDestination.Module && moduleUpdateCount > 0) {
+                                        Badge(
+                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                        ) { Text(moduleUpdateCount.toString()) }
+                                    }
+                                }
                             ) {
                                 Icon(
                                     imageVector = if (isSelected) destination.iconSelected else destination.iconNotSelected,
                                     contentDescription = null
                                 )
-                                AnimatedVisibility(
-                                    visible = isSelected,
-                                    enter = expandHorizontally() + fadeIn(),
-                                    exit = shrinkHorizontally() + fadeOut()
-                                ) {
-                                    Text(
-                                        text = label,
-                                        modifier = Modifier
-                                            .padding(start = 8.dp)
-                                            .clearAndSetSemantics { },
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                    )
-                                }
+                            }
+                            AnimatedVisibility(
+                                visible = isSelected,
+                                enter = expandHorizontally() + fadeIn(),
+                                exit = shrinkHorizontally() + fadeOut()
+                            ) {
+                                Text(
+                                    text = label,
+                                    modifier = Modifier
+                                        .padding(start = 8.dp)
+                                        .clearAndSetSemantics { },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }

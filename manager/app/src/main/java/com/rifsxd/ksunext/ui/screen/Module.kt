@@ -162,8 +162,7 @@ fun ModuleScreen(navigator: DestinationsNavigator, viewModel: ModuleViewModel) {
 
     val scrollState = LocalScrollState.current
     val navBarEnabled = LocalNavBarEnabled.current
-    val isNavBarHidden = (scrollState?.isScrollingDown?.value ?: false) || (navBarEnabled?.value == false)
-    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (isNavBarHidden) 0.dp else 112.dp
+    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (navBarEnabled?.value == false) 16.dp else 96.dp
 
     Scaffold(
         topBar = {
@@ -545,6 +544,7 @@ private fun ModuleList(
     val confirmDialog = rememberConfirmDialog()
 
     var expandedModuleId by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeDownloadId by remember { mutableStateOf<Long?>(null) }
 
     suspend fun onModuleUpdate(
         module: ModuleViewModel.ModuleInfo,
@@ -605,7 +605,8 @@ private fun ModuleList(
                     launch(Dispatchers.Main) {
                         Toast.makeText(context, downloading, Toast.LENGTH_SHORT).show()
                     }
-                }
+                },
+                onDownloadStarted = { activeDownloadId = it }
             )
         }
     }
@@ -684,8 +685,7 @@ private fun ModuleList(
     ) {
         val scrollState = LocalScrollState.current
         val navBarEnabled = LocalNavBarEnabled.current
-        val isNavBarHidden = (scrollState?.isScrollingDown?.value ?: false) || (navBarEnabled?.value == false)
-        val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (isNavBarHidden) 0.dp else 112.dp
+        val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (navBarEnabled?.value == false) 16.dp else 96.dp
 
         LazyColumn(
             state = listState,
@@ -786,7 +786,12 @@ private fun ModuleList(
 
         DownloadListener(
             context,
-            onDownloaded = onInstallModule
+            downloadId = activeDownloadId,
+            onFailure = { activeDownloadId = null },
+            onDownloaded = {
+                activeDownloadId = null
+                onInstallModule(it)
+            }
         )
     }
 }

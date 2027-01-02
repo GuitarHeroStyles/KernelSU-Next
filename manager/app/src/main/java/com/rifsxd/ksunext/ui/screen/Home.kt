@@ -1,5 +1,6 @@
 package com.rifsxd.ksunext.ui.screen
 
+
 import com.rifsxd.ksunext.ui.navigation.*
 
 import androidx.core.net.toUri
@@ -24,6 +25,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -114,8 +116,7 @@ fun HomeScreen(navigator: DestinationsNavigator) {
 
     val scrollState = LocalScrollState.current
     val navBarEnabled = LocalNavBarEnabled.current
-    val isNavBarHidden = (scrollState?.isScrollingDown?.value ?: false) || (navBarEnabled?.value == false)
-    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (isNavBarHidden) 0.dp else 112.dp
+    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (navBarEnabled?.value == false) 16.dp else 96.dp
     
     // Create scroll connection for bottom bar
     val bottomBarScrollConnection = if (bottomBarScrollState != null) {
@@ -289,35 +290,40 @@ private fun SuperuserCard(onClick: (() -> Unit)? = null) {
             .clip(shape)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(28.dp))
-                Spacer(Modifier.width(8.dp))
+            Icon(
+                Icons.Filled.AdminPanelSettings,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = count.toString(),
-                    style = MaterialTheme.typography.headlineMedium
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (count <= 1) {
+                        stringResource(R.string.home_superuser_count_singular)
+                    } else {
+                        stringResource(R.string.home_superuser_count_plural)
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Text(
-                text = if (count <= 1) {
-                    stringResource(R.string.home_superuser_count_singular)
-                } else {
-                    stringResource(R.string.home_superuser_count_plural)
-                },
-                style = MaterialTheme.typography.labelLarge
-            )
         }
     }
 }
 
 @Composable
 private fun ModuleCard(onClick: (() -> Unit)? = null) {
-    // Saved so the last count shows straight away when returning to this screen
     var count by rememberSaveable { mutableStateOf(0) }
     val isTabActive = LocalNavigationTabActive.current
     LaunchedEffect(isTabActive) {
@@ -326,22 +332,21 @@ private fun ModuleCard(onClick: (() -> Unit)? = null) {
     val moduleViewModel: ModuleViewModel = viewModel()
 
     val modules = moduleViewModel.moduleList
+    val navBarEnabled = LocalNavBarEnabled.current?.value ?: true
     val moduleUpdateCount by produceState(initialValue = 0, modules) {
-        value = withContext(Dispatchers.IO) {
-            modules.count { module ->
-                module.enabled && moduleViewModel.checkUpdate(module).first.isNotEmpty()
-            }
-        }
+        value = moduleViewModel.countUpdates(modules)
     }
 
-    // State machine: 0 = nothing, 1 = show "+ Update!", 2 = show "+ X"
+    // State machine: 0 = nothing, 1 = show "+ Update!", 2 = show "+ X", 3 = dismissed
     var step by remember { mutableStateOf(0) }
+    val stepTransition = updateTransition(step, label = "moduleUpdateStep")
 
-    LaunchedEffect(moduleUpdateCount) {
+    LaunchedEffect(moduleUpdateCount, navBarEnabled) {
         if (moduleUpdateCount > 0) {
             step = 1
             delay(1200) // show "+ Update!" for a moment
-            step = 2
+            // With the nav bar enabled, the count is shown by its badge instead
+            step = if (navBarEnabled) 3 else 2
         } else {
             step = 0
         }
@@ -360,60 +365,75 @@ private fun ModuleCard(onClick: (() -> Unit)? = null) {
             .clip(shape)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Layers, contentDescription = null, modifier = Modifier.size(28.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = count.toString(),
-                    style = MaterialTheme.typography.headlineMedium
-                )
-                if (moduleUpdateCount > 0) {
-                    Spacer(Modifier.width(6.dp))
+            Icon(
+                Icons.Filled.Layers,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "|",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
+                        text = count.toString(),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
                     )
-                    Spacer(Modifier.width(4.dp))
-                    AnimatedContent(
-                        targetState = step,
-                        transitionSpec = {
-                            slideInHorizontally { -it } + fadeIn() togetherWith
-                                slideOutHorizontally { it } + fadeOut()
-                        }
-                    ) { target ->
-                        when (target) {
-                            1 -> Text(
-                                text = stringResource(id = R.string.home_module_update_available),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
+                    AnimatedVisibility(
+                        visible = moduleUpdateCount > 0 &&
+                            !(step == 3 && stepTransition.currentState == 3),
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "|",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold
                             )
-                            2 -> Text(
-                                text = buildAnnotatedString {
-                                    append(moduleUpdateCount.toString())
-                                    append("*")
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Spacer(Modifier.width(4.dp))
+                            stepTransition.AnimatedContent(
+                                transitionSpec = {
+                                    slideInHorizontally { -it } + fadeIn() togetherWith
+                                        slideOutHorizontally { -it } + fadeOut()
+                                }
+                            ) { target ->
+                                when (target) {
+                                    1 -> Text(
+                                        text = stringResource(id = R.string.home_module_update_available),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    2, 3 -> Text(
+                                        text = buildAnnotatedString {
+                                            append(moduleUpdateCount.toString())
+                                            append("*")
+                                        },
+                                        modifier = Modifier.graphicsLayer(alpha = if (target == 3) 0f else 1f),
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
+                Text(
+                    text = if (count <= 1) {
+                        stringResource(R.string.home_module_count_singular)
+                    } else {
+                        stringResource(R.string.home_module_count_plural)
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Text(
-                text = if (count <= 1) {
-                    stringResource(R.string.home_module_count_singular)
-                } else {
-                    stringResource(R.string.home_module_count_plural)
-                },
-                style = MaterialTheme.typography.labelLarge
-            )
         }
     }
 }
@@ -731,22 +751,21 @@ private fun StatusCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 Surface(
                     shape = CircleShape,
                     color = contentColorFor(statusColor),
                     contentColor = statusColor
                 ) {
-                    Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = when {
                                 ksuVersionParam != null -> Icons.Filled.Mood
                                 kernelVersionParam.isGKI() -> Icons.Filled.AutoFixHigh
                                 else -> Icons.Filled.MoodBad
                             },
-                            contentDescription = null,
-                            modifier = Modifier.size(28.dp)
+                            contentDescription = null
                         )
                     }
                 }
@@ -773,7 +792,7 @@ private fun StatusCard(
                     } else kernelVersionParam.getKernelType()
 
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         val labelStyle = LabelItemDefaults.style
                         FlowRow(
@@ -1288,7 +1307,7 @@ private fun ContributorRow(
                 .weight(1f)
                 .clip(MaterialTheme.shapes.medium)
                 .clickable { onProfileClick() }
-                .padding(vertical = 4.dp, horizontal = 4.dp),
+                .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1433,8 +1452,7 @@ private fun IssueReportLink(icon: Painter, text: String, onClick: () -> Unit) {
         Icon(
             painter = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp)
+            tint = MaterialTheme.colorScheme.primary
         )
         Spacer(Modifier.width(12.dp))
         Text(

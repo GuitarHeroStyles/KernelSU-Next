@@ -131,6 +131,39 @@ jobs:
             fi
           done
 
+      - name: Generate update.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # Keep the notes of an existing release, otherwise generate them
+          notes=$(gh release view "$RELEASE_TAG" --json body --jq .body 2>/dev/null || true)
+          if [ -z "$notes" ]; then
+            notes=$(gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$RELEASE_TAG" --jq .body)
+          fi
+          printf '%s\n' "$notes" > release-notes.md
+
+          shopt -s nullglob
+          apks=(artifacts/manager/*.apk)
+          spoofed_apks=(artifacts/manager-spoofed/*.apk)
+          [[ ${#apks[@]} -eq 1 && ${#spoofed_apks[@]} -eq 1 ]]
+          apk=${apks[0]}
+          spoofed=${spoofed_apks[0]}
+          [[ $apk =~ _([0-9]+)- ]]
+
+          url="$GITHUB_SERVER_URL/$GH_REPO/releases/download/$RELEASE_TAG"
+          jq -n \
+            --arg versionTag "$RELEASE_TAG" \
+            --argjson versionCode "${BASH_REMATCH[1]}" \
+            --arg apk "$url/${apk##*/}" \
+            --arg spoofedApk "$url/${spoofed##*/}" \
+            --rawfile changelog release-notes.md \
+            '$ARGS.named' > update.json
+          cat update.json
+
       - name: Display structure of downloaded files
         run: find artifacts ksud -type f -printf '%p (%s bytes)\n' | sort
 
@@ -150,9 +183,10 @@ jobs:
         with:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           name: ${{ steps.release-title.outputs.name }}
-          generate_release_notes: true
+          body_path: release-notes.md
           prerelease: ${{ contains(inputs.release_tag || github.ref_name, '-dev-samsung') }}
           files: |
+            update.json
             artifacts/manager/*.apk
             artifacts/manager-spoofed/*.apk
             artifacts/*android*-ksu-lkm/*_kernelsu.ko

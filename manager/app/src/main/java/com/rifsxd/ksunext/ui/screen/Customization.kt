@@ -44,7 +44,6 @@ import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.dropUnlessResumed
-import com.rifsxd.ksunext.ui.MainActivity
 import com.rifsxd.ksunext.Natives
 import com.rifsxd.ksunext.R
 import com.rifsxd.ksunext.ui.component.SwitchItem
@@ -79,8 +78,7 @@ fun CustomizationScreen(navigator: DestinationsNavigator) {
 
     val scrollState = LocalScrollState.current
     val navBarEnabled = LocalNavBarEnabled.current
-    val isNavBarHidden = (scrollState?.isScrollingDown?.value ?: false) || (navBarEnabled?.value == false)
-    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (isNavBarHidden) 0.dp else 112.dp
+    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (navBarEnabled?.value == false) 16.dp else 96.dp
 
     val context = LocalContext.current
     val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -189,7 +187,6 @@ fun CustomizationScreen(navigator: DestinationsNavigator) {
                     prefs.getBoolean("enable_navbar", true)
                 )
             }
-            val activity = LocalContext.current as? MainActivity
             SwitchItem(
                 icon = Icons.Filled.Dock,
                 title = stringResource(id = R.string.settings_navbar),
@@ -197,7 +194,8 @@ fun CustomizationScreen(navigator: DestinationsNavigator) {
                 checked = enableNavBar,
                 shape = stackShape(isLast = true)
             ) { checked ->
-                activity?.setNavBarEnabled(checked)
+                prefs.edit { putBoolean("enable_navbar", checked) }
+                navBarEnabled?.value = checked
                 enableNavBar = checked
             }
 

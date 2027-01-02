@@ -154,8 +154,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
     val scrollState = LocalScrollState.current
     val navBarEnabled = LocalNavBarEnabled.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val isNavBarHidden = (scrollState?.isScrollingDown?.value ?: false) || (navBarEnabled?.value == false)
-    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (isNavBarHidden) 0.dp else 112.dp
+    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (navBarEnabled?.value == false) 16.dp else 96.dp
 
     var jsonUrls by remember { mutableStateOf(loadJsonUrls(context)) }
     var nonFreeEnabled by remember { mutableStateOf(loadNonFreeEnabled(context)) }
@@ -173,6 +172,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
     var loadJob by remember { mutableStateOf<Job?>(null) }
     var loadVersion by remember { mutableIntStateOf(0) }
     var downloadingModuleName by remember { mutableStateOf<String?>(null) }
+    var activeDownloadId by remember { mutableStateOf<Long?>(null) }
     var downloadedUri by remember { mutableStateOf<Uri?>(null) }
     val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     var expandedRepoUrl by rememberSaveable { mutableStateOf<String?>(null) }
@@ -185,6 +185,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
     val onModuleDownloaded: (Uri) -> Unit = { uri ->
         downloadedUri = uri
         downloadingModuleName = null
+        activeDownloadId = null
         navigator.navigate(
             FlashScreenDestination(FlashIt.FlashModules(listOf(uri)))
         )
@@ -193,8 +194,10 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
     if (LocalNavigationTabActive.current) {
         DownloadListener(
             context,
+            downloadId = activeDownloadId,
             onFailure = {
                 downloadingModuleName = null
+                activeDownloadId = null
             },
             onDownloaded = onModuleDownloaded
         )
@@ -732,7 +735,8 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                                                 context,
                                                 selectedModule.downloadUrl,
                                                 fileName,
-                                                context.getString(R.string.repo_download_progress, selectedModule.name)
+                                                context.getString(R.string.repo_download_progress, selectedModule.name),
+                                                onDownloadStarted = { activeDownloadId = it }
                                             )
                                         } catch (e: Exception) {
                                             snackBarHost.showSnackbar(context.getString(R.string.repo_download_error, e.message.orEmpty()))
